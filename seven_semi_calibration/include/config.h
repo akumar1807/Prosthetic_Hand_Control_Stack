@@ -27,7 +27,7 @@ constexpr float COUNTS_PER_REV          = 546.0f * 4.0f; // 2184 counts/rev (4x 
 constexpr float ACS712_SENSITIVITY      = 0.185f; // 5A module (V/A)
 constexpr float DIVIDER_SCALE           = 1.0f;   // 1.0 if no voltage divider
 constexpr float CURRENT_LIMIT_AMPS      = 3.0f;   // Stall / overcurrent cutoff
-constexpr float CURRENT_EMA_ALPHA       = 0.15f;
+constexpr float CURRENT_EMA_ALPHA       = 0.1f;
 
 constexpr int ZERO_CAL_SAMPLES          = 2000;   // Startup zero-offset averaging
 constexpr int RUNTIME_CURRENT_SAMPLES   = 10;     // 10 x 100 us = 1.0 ms window inside 10 ms (100 Hz) loop

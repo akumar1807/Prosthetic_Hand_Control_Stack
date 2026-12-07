@@ -29,6 +29,40 @@ CSV_COLUMNS = [
 ]
 
 
+def _group_raw_steps(rows):
+    """Group consecutive raw samples belonging to the same calibration step/hold."""
+    groups = []
+    cur_key = None
+    prev_sidx = None
+    cur_rows = []
+
+    for r in rows:
+        key = (
+            r.get("cycle", "0").strip(),
+            r.get("step_idx", "0").strip(),
+            r.get("dir", "").strip(),
+            round(float(r["target_mm"]), 3),
+        )
+        try:
+            sidx = int(float(r.get("sample_idx", 0)))
+        except ValueError:
+            sidx = 0
+
+        new_group = (cur_key is None) or (key != cur_key) or (prev_sidx is not None and sidx <= prev_sidx and sidx == 0)
+        if new_group:
+            if cur_rows:
+                groups.append(cur_rows)
+            cur_rows = [r]
+            cur_key = key
+        else:
+            cur_rows.append(r)
+        prev_sidx = sidx
+
+    if cur_rows:
+        groups.append(cur_rows)
+    return groups
+
+
 def fit_and_plot(csv_path: str) -> None:
     try:
         import numpy as np
@@ -47,24 +81,35 @@ def fit_and_plot(csv_path: str) -> None:
         print(f"[INFO] Need at least 4 data points to fit calibration curve (found {len(rows)} in {csv_path}).")
         return
 
-    # Use caliper_mm as displacement ground truth (defaults to encoder_mm in auto mode)
-    x_mm = np.array([float(r["caliper_mm"]) for r in rows])
-    dirs = np.array([r["dir"].strip() for r in rows])
+    groups = _group_raw_steps(rows)
+    if len(groups) < 4:
+        print(f"[INFO] Need at least 4 distinct steps to fit calibration curve (found {len(groups)} steps / {len(rows)} raw rows).")
+        return
+
+    ch_names = ["Bx_mT", "By_mT", "Bz_mT", "Bmag_mT"]
+    x_mm = np.array([np.mean([float(r["caliper_mm"]) for r in g]) for g in groups])
+    targets = np.array([round(float(g[0]["target_mm"]), 2) for g in groups])
+    dirs = np.array([g[0]["dir"].strip() for g in groups])
+    counts = np.array([len(g) for g in groups])
+
     channels = {
-        "Bx_mT": np.array([float(r["Bx_mT"]) for r in rows]),
-        "By_mT": np.array([float(r["By_mT"]) for r in rows]),
-        "Bz_mT": np.array([float(r["Bz_mT"]) for r in rows]),
-        "Bmag_mT": np.array([float(r["Bmag_mT"]) for r in rows]),
+        name: np.array([np.mean([float(r[name]) for r in g]) for g in groups])
+        for name in ch_names
+    }
+    ch_stds = {
+        name: np.array([np.std([float(r[name]) for r in g]) for g in groups])
+        for name in ch_names
     }
 
-    # Select channel with highest absolute Spearman/Pearson correlation & dynamic range
+    # Select channel with highest absolute Pearson correlation & non-trivial span
     best_ch = max(
-        channels.keys(),
+        ch_names,
         key=lambda k: abs(np.corrcoef(x_mm, channels[k])[0, 1]) if np.std(channels[k]) > 1e-4 else 0.0,
     )
     b_val = channels[best_ch]
+    b_std = ch_stds[best_ch]
 
-    deg = 3 if len(rows) >= 5 else 2
+    deg = 3 if len(groups) >= 5 else 2
     coeffs = np.polyfit(b_val, x_mm, deg=deg)
     x_pred = np.polyval(coeffs, b_val)
 
@@ -75,9 +120,10 @@ def fit_and_plot(csv_path: str) -> None:
     ss_tot = float(np.sum((x_mm - np.mean(x_mm)) ** 2))
     r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else 0.0
 
-    print("\n" + "=" * 64)
-    print(f"CALIBRATION FIT SUMMARY ({os.path.basename(csv_path)})")
-    print("=" * 64)
+    print("\n" + "=" * 72)
+    print(f"WHIFFLETREE CALIBRATION FIT SUMMARY ({os.path.basename(csv_path)})")
+    print("=" * 72)
+    print(f"Averaged Steps          : {len(groups)} steps (from {len(rows)} raw samples)")
     print(f"Selected Sensor Channel : {best_ch} (span: {b_val.min():.3f} to {b_val.max():.3f} mT)")
     print(f"Polynomial Degree       : {deg}")
     print(f"R^2                     : {r2:.5f}")
@@ -85,7 +131,6 @@ def fit_and_plot(csv_path: str) -> None:
     print(f"Max Absolute Error      : {max_err_mm:.3f} mm")
 
     # Estimate FWD vs REV hysteresis at matching target_mm steps
-    targets = np.array([round(float(r["target_mm"]), 2) for r in rows])
     hyst_diffs = []
     for t in np.unique(targets):
         fwd_mask = (targets == t) & (dirs == "FWD")
@@ -96,6 +141,13 @@ def fit_and_plot(csv_path: str) -> None:
             hyst_diffs.append(abs(np.polyval(coeffs, b_fwd) - np.polyval(coeffs, b_rev)))
     if hyst_diffs:
         print(f"Max FWD/REV Hysteresis  : {max(hyst_diffs):.3f} mm (mean: {np.mean(hyst_diffs):.3f} mm)")
+
+    print("\nPer-Step Averaged Table:")
+    print(f"{'dir':>4} {'disp_mm':>8} {'N':>5} {'Bx_mean':>9} {'By_mean':>9} {'Bz_mean':>9} {'|B|_mean':>9} {'sel_std':>8}")
+    for i in range(len(groups)):
+        print(f"{dirs[i]:>4} {x_mm[i]:>8.3f} {counts[i]:>5d} "
+              f"{channels['Bx_mT'][i]:>9.4f} {channels['By_mT'][i]:>9.4f} "
+              f"{channels['Bz_mT'][i]:>9.4f} {channels['Bmag_mT'][i]:>9.4f} {b_std[i]:>8.4f}")
 
     print("\nReady-to-paste C++ snippet for BTP firmware:")
     if deg == 3:
@@ -110,17 +162,25 @@ def fit_and_plot(csv_path: str) -> None:
         print(f"  const float b = {best_ch};")
         print(f"  return ({c2:.6e}f * b * b) + ({c1:.6e}f * b) + ({c0:.6e}f);")
         print("}")
-    print("=" * 64 + "\n")
+    print("=" * 72 + "\n")
 
-    # Plot 1: All Hall channels vs displacement | Plot 2: Inverse calibration curve + hysteresis
+    # Plot 1: Averaged Hall channels (+-1 std) vs displacement | Plot 2: Inverse calibration curve + hysteresis
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
 
     order = np.argsort(x_mm)
-    for name, arr in channels.items():
-        ax1.plot(x_mm[order], arr[order], "o-", alpha=0.8, label=name)
-    ax1.set_xlabel("Compliant Element Travel (mm)")
-    ax1.set_ylabel("Magnetic Field (mT)")
-    ax1.set_title("7Semi TMAG5273A1 Output vs. Travel")
+    for name in ch_names:
+        ax1.errorbar(
+            x_mm[order],
+            channels[name][order],
+            yerr=ch_stds[name][order],
+            fmt="o-",
+            capsize=3,
+            alpha=0.85,
+            label=name,
+        )
+    ax1.set_xlabel("Whiffletree Displacement (mm)")
+    ax1.set_ylabel("Averaged Magnetic Field (mT)")
+    ax1.set_title("7Semi MLX90393 Averaged Output vs. Displacement")
     ax1.grid(True, alpha=0.3)
     ax1.legend()
 
@@ -128,17 +188,17 @@ def fit_and_plot(csv_path: str) -> None:
     rev = dirs == "REV"
     other = ~(fwd | rev)
     if np.any(fwd):
-        ax2.scatter(b_val[fwd], x_mm[fwd], marker="^", s=55, label="Forward (0 -> max)")
+        ax2.errorbar(b_val[fwd], x_mm[fwd], xerr=b_std[fwd], fmt="^", ms=7, capsize=3, label="Forward (mean ±1σ)")
     if np.any(rev):
-        ax2.scatter(b_val[rev], x_mm[rev], marker="v", s=55, label="Reverse (max -> 0)")
+        ax2.errorbar(b_val[rev], x_mm[rev], xerr=b_std[rev], fmt="v", ms=7, capsize=3, label="Reverse (mean ±1σ)")
     if np.any(other):
-        ax2.scatter(b_val[other], x_mm[other], marker="o", s=50, label="Measured")
+        ax2.errorbar(b_val[other], x_mm[other], xerr=b_std[other], fmt="o", ms=6, capsize=3, label="Measured (mean ±1σ)")
 
     b_grid = np.linspace(b_val.min(), b_val.max(), 200)
     ax2.plot(b_grid, np.polyval(coeffs, b_grid), "k--", lw=1.8,
              label=f"Poly deg-{deg} (RMSE={rmse_mm:.2f} mm, $R^2$={r2:.4f})")
-    ax2.set_xlabel(f"Selected Channel: {best_ch}")
-    ax2.set_ylabel("Compliant Element Travel (mm)")
+    ax2.set_xlabel(f"Averaged {best_ch}")
+    ax2.set_ylabel("Whiffletree Displacement (mm)")
     ax2.set_title("Inverse Calibration Curve & Hysteresis")
     ax2.grid(True, alpha=0.3)
     ax2.legend()
@@ -230,7 +290,7 @@ def run_serial_session(port: str, baud: int, out_dir: str) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="7Semi TMAG5273A1 Calibration Logger & Curve Fitter")
+    parser = argparse.ArgumentParser(description="7Semi MLX90393 Whiffletree Calibration Logger & Curve Fitter")
     parser.add_argument("--port", help="Serial COM port (e.g., COM5)")
     parser.add_argument("--baud", type=int, default=115200, help="Baud rate (default: 115200)")
     parser.add_argument("--outdir", default="calibration_data", help="Output folder for CSV & plots")

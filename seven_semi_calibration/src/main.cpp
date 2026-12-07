@@ -11,6 +11,7 @@ enum class CalibState {
   IDLE,
   MANUAL_ZERO,
   RECORDING_IDLE,
+  TELEOP,
   SETTLING,
   WAIT_CALIPER,
   SAMPLING,
@@ -59,12 +60,25 @@ unsigned long sampleStartTime    = 0;
 unsigned long defaultSampleDurMs = DEFAULT_SAMPLE_MS;
 unsigned long activeSampleDurMs  = DEFAULT_SAMPLE_MS;
 unsigned long pendingMoveDurMs   = 0; // 0 => use defaultSampleDurMs
+unsigned long moveSampleIntervalMs = PID_INTERVAL_MS;
+unsigned long lastMoveSampleTime   = 0;
 CalibState returnAfterRecord     = CalibState::HOLDING;
 bool isAdHocRecord               = false;
+bool sampleWhileMoving           = false;
 bool wasInTolerance              = false;
 bool stepAnySaturated            = false;
 
 int motionSamples    = 0;
+
+// Teleoperation state (angular velocity-ramped PID + real-time sensor stream)
+constexpr unsigned long TELEOP_WATCHDOG_MS = 350;    // Auto-zero angular velocity if host stops heartbeats
+constexpr float TELEOP_MAX_SPEED_DEG_S     = 720.0f; // Clamp teleop angular speed (2 rev/s)
+constexpr float TELEOP_MAX_LEAD_DEG        = 45.0f;  // Prevent setpoint windup far ahead of shaft on hard stop
+float teleopVelDegS                        = 0.0f;
+bool teleopCoast                           = false;
+unsigned long lastTeleopCmdMs              = 0;
+unsigned long teleopStreamIntervalMs       = 20;     // Default 20 ms (50 Hz) real-time telemetry
+unsigned long lastTeleopStreamMs           = 0;
 
 // ==========================================
 // 2. KINEMATICS HELPERS
@@ -87,6 +101,9 @@ void stopMotorAndIdle(const char *reason) {
   setMotorPWM(0);
   state = CalibState::IDLE;
   isSweepActive = false;
+  sampleWhileMoving = false;
+  teleopVelDegS = 0.0f;
+  teleopCoast = false;
   Serial.printf("# STOPPED: %s\n", reason);
 }
 
@@ -103,6 +120,7 @@ void printHelp() {
   Serial.println("#   zh               -> Zero encoder at current position & actively HOLD 0 mm with PID");
   Serial.println("#   r                -> Read Hall sensor & encoder snapshot (motor idle/unchanged)");
   Serial.println("#   m,<mm>[,sec]     -> Move to <mm>, record raw Hall data for [sec] s, and actively hold");
+  Serial.println("#   mv,<mm>[,dt]     -> Move to <mm> while sampling Hall every [dt] s (default 0.01 s), then hold");
   Serial.println("#   rec,<sec>        -> Record raw Hall data for <sec> s at current point (holds if active, idle if off)");
   Serial.println("#   dur,<sec>        -> Set default recording duration per sweep point (current: " + String(defaultSampleDurMs / 1000.0f, 2) + " s)");
   Serial.println("#   s[,step[,cyc]]   -> Auto fwd+rev sweep 0->20->0 mm (default: s,5,1)");
@@ -114,6 +132,11 @@ void printHelp() {
   Serial.println("#   dir,<-1|1>       -> Set pull direction sign (current: " + String(pullDirSign, 0) + ")");
   Serial.println("#   range,<5|25>     -> Set MLX90393 gain: 25 = 1x (+-25/40 mT), 5 = 5x (+-5/8 mT)");
   Serial.println("#   g,Kp,Ki,Kd       -> Update PID gains live");
+  Serial.println("#   tel[,ms]         -> Enter real-time angular teleop mode (default stream: 20 ms / 50 Hz)");
+  Serial.println("#   v,<deg_s>        -> Set teleop angular velocity (<0 CW, >0 ACW, 0 hold; 350 ms watchdog)");
+  Serial.println("#   a,<deg>          -> Set teleop target angle in deg directly (PID hold)");
+  Serial.println("#   zt               -> Zero encoder & target angle in-place while staying in teleop");
+  Serial.println("#   tc,<0|1>         -> Teleop motor coast (1 = free shaft, 0 = active PID hold)");
   Serial.println("#   x                -> Emergency stop (PWM = 0)");
   Serial.println("# ==========================================================");
 }
@@ -254,16 +277,14 @@ void advanceAfterSampling(float actual_deg) {
 }
 
 // ==========================================
-// 4. SERIAL COMMAND HANDLER
+// 4. SERIAL COMMAND HANDLER (NON-BLOCKING)
 // ==========================================
-void handleSerialCommands() {
-  if (Serial.available() <= 0) return;
-
-  String input = Serial.readStringUntil('\n');
-  input.trim();
-  if (input.length() == 0) return;
-
-  Serial.println("# ACK:" + input);
+void processSerialCommand(const String &input) {
+  bool isQuietTeleopCmd = input.startsWith("v,") || input.startsWith("V,") ||
+                          input.startsWith("a,") || input.startsWith("A,");
+  if (!isQuietTeleopCmd) {
+    Serial.println("# ACK:" + input);
+  }
 
   if (input.equalsIgnoreCase("x")) {
     stopMotorAndIdle("User emergency stop");
@@ -335,8 +356,37 @@ void handleSerialCommands() {
     }
     isSweepActive = false;
     isAdHocRecord = false;
+    sampleWhileMoving = false;
     if (state == CalibState::IDLE || state == CalibState::MANUAL_ZERO) resetPidState();
     printCsvHeader();
+    beginMoveToTarget(target);
+  }
+  else if (input.startsWith("mv,") || input.startsWith("MV,")) {
+    int c1 = input.indexOf(',');
+    int c2 = input.indexOf(',', c1 + 1);
+    float target = 0.0f;
+    float dtSec  = 0.01f;
+    if (c2 > 0) {
+      target = input.substring(c1 + 1, c2).toFloat();
+      float parsedDt = input.substring(c2 + 1).toFloat();
+      if (parsedDt >= 0.01f && parsedDt <= 10.0f) {
+        dtSec = parsedDt;
+      }
+    } else {
+      target = input.substring(c1 + 1).toFloat();
+    }
+    isSweepActive        = false;
+    isAdHocRecord        = false;
+    sampleWhileMoving    = true;
+    stepAnySaturated     = false;
+    motionSamples        = 0;
+    moveSampleIntervalMs = static_cast<unsigned long>(roundf(dtSec * 1000.0f));
+    if (moveSampleIntervalMs < PID_INTERVAL_MS) moveSampleIntervalMs = PID_INTERVAL_MS;
+    lastMoveSampleTime   = 0;
+    if (state == CalibState::IDLE || state == CalibState::MANUAL_ZERO) resetPidState();
+    printCsvHeader();
+    Serial.printf("# MOVE_SAMPLE -> target=%.2f mm, dt=%.3f s (%lu ms)\n",
+                  target, moveSampleIntervalMs / 1000.0f, moveSampleIntervalMs);
     beginMoveToTarget(target);
   }
   else if (input.startsWith("rec,") || input.startsWith("REC,")) {
@@ -467,8 +517,135 @@ void handleSerialCommands() {
       Serial.printf("# GAINS: Kp=%.3f, Ki=%.3f, Kd=%.3f\n", Kp, Ki, Kd);
     }
   }
+  else if (input.equalsIgnoreCase("tel") || input.startsWith("tel,") || input.startsWith("TEL,")) {
+    int c1 = input.indexOf(',');
+    if (c1 > 0) {
+      long ms = input.substring(c1 + 1).toInt();
+      if (ms >= 10 && ms <= 1000) {
+        teleopStreamIntervalMs = static_cast<unsigned long>(ms);
+      }
+    } else {
+      teleopStreamIntervalMs = 20;
+    }
+    isSweepActive      = false;
+    sampleWhileMoving  = false;
+    teleopCoast        = false;
+    teleopVelDegS      = 0.0f;
+    lastTeleopCmdMs    = millis();
+    lastTeleopStreamMs = 0;
+    float curDeg       = getEncoderAngleDeg();
+    setpoint_deg       = curDeg;
+    activeTargetMM     = angleDegToMm(curDeg);
+    resetPidState();
+    state = CalibState::TELEOP;
+    Serial.println("TEL_HEADER,ms,counts,target_deg,actual_deg,encoder_mm,vel_deg_s,current_A,pwm,Bx_mT,By_mT,Bz_mT,Bmag_mT,temp_C,saturated,coast");
+    Serial.printf("# TELEOP_ACTIVE: stream=%lu ms (%.1f Hz), holding %.2f deg (%.3f mm)\n",
+                  teleopStreamIntervalMs, 1000.0f / teleopStreamIntervalMs, setpoint_deg, activeTargetMM);
+  }
+  else if (input.startsWith("v,") || input.startsWith("V,")) {
+    float vel = input.substring(2).toFloat();
+    vel = constrain(vel, -TELEOP_MAX_SPEED_DEG_S, TELEOP_MAX_SPEED_DEG_S);
+    if (state != CalibState::TELEOP) {
+      isSweepActive      = false;
+      sampleWhileMoving  = false;
+      teleopCoast        = false;
+      float curDeg       = getEncoderAngleDeg();
+      setpoint_deg       = curDeg;
+      activeTargetMM     = angleDegToMm(curDeg);
+      resetPidState();
+      lastTeleopStreamMs = 0;
+      state              = CalibState::TELEOP;
+    }
+    if (teleopCoast && fabsf(vel) > 0.001f) {
+      teleopCoast    = false;
+      setpoint_deg   = getEncoderAngleDeg();
+      activeTargetMM = angleDegToMm(setpoint_deg);
+      resetPidState();
+    }
+    teleopVelDegS   = vel;
+    lastTeleopCmdMs = millis();
+  }
+  else if (input.startsWith("a,") || input.startsWith("A,")) {
+    float deg = input.substring(2).toFloat();
+    if (state != CalibState::TELEOP) {
+      isSweepActive      = false;
+      sampleWhileMoving  = false;
+      resetPidState();
+      lastTeleopStreamMs = 0;
+      state              = CalibState::TELEOP;
+    }
+    if (teleopCoast) {
+      teleopCoast = false;
+      resetPidState();
+    }
+    teleopVelDegS   = 0.0f;
+    setpoint_deg    = deg;
+    activeTargetMM  = angleDegToMm(setpoint_deg);
+    lastTeleopCmdMs = millis();
+  }
+  else if (input.equalsIgnoreCase("zt")) {
+    long prevCounts = getEncoderCounts();
+    float prevDeg   = getEncoderAngleDeg();
+    resetEncoder();
+    resetPidState();
+    setpoint_deg    = 0.0f;
+    activeTargetMM  = 0.0f;
+    teleopVelDegS   = 0.0f;
+    lastTeleopCmdMs = millis();
+    if (state != CalibState::TELEOP) {
+      isSweepActive      = false;
+      sampleWhileMoving  = false;
+      teleopCoast        = false;
+      lastTeleopStreamMs = 0;
+      state              = CalibState::TELEOP;
+    }
+    Serial.printf("# TELEOP_ZEROED: Previous %.2f deg (%ld counts) -> 0.00 deg\n", prevDeg, prevCounts);
+  }
+  else if (input.startsWith("tc,") || input.startsWith("TC,")) {
+    int cMode     = input.substring(3).toInt();
+    teleopCoast   = (cMode != 0);
+    teleopVelDegS = 0.0f;
+    if (teleopCoast) {
+      releaseMotorCoast();
+      Serial.println("# TELEOP_COAST: Motor released (real-time sensor stream active)");
+    } else {
+      setpoint_deg   = getEncoderAngleDeg();
+      activeTargetMM = angleDegToMm(setpoint_deg);
+      resetPidState();
+      Serial.printf("# TELEOP_HOLD: PID active at %.2f deg (%.3f mm)\n", setpoint_deg, activeTargetMM);
+    }
+    if (state != CalibState::TELEOP) {
+      isSweepActive      = false;
+      sampleWhileMoving  = false;
+      lastTeleopStreamMs = 0;
+      state              = CalibState::TELEOP;
+    }
+  }
   else {
     Serial.println("# Unknown command. Send '?' for help.");
+  }
+}
+
+void handleSerialCommands() {
+  static String rxBuffer;
+  static bool reserved = false;
+  if (!reserved) {
+    rxBuffer.reserve(128);
+    reserved = true;
+  }
+
+  while (Serial.available() > 0) {
+    char c = static_cast<char>(Serial.read());
+    if (c == '\r') continue;
+    if (c == '\n') {
+      rxBuffer.trim();
+      if (rxBuffer.length() > 0) {
+        processSerialCommand(rxBuffer);
+      }
+      rxBuffer = "";
+    } else if (rxBuffer.length() < 120) {
+      rxBuffer += c;
+    }
   }
 }
 
@@ -544,7 +721,63 @@ void loop() {
   }
 
   // 2. Active PID Position Control (holds compliant element against spring restoring force)
-  float actual_deg = getEncoderAngleDeg();
+  long encCounts   = getEncoderCounts();
+  float actual_deg = (static_cast<float>(encCounts) / COUNTS_PER_REV) * 360.0f;
+
+  if (state == CalibState::TELEOP) {
+    if (fabsf(teleopVelDegS) > 0.001f && (now - lastTeleopCmdMs) > TELEOP_WATCHDOG_MS) {
+      teleopVelDegS = 0.0f;
+    }
+
+    int pwmApplied = 0;
+    if (teleopCoast) {
+      setpoint_deg   = actual_deg;
+      activeTargetMM = angleDegToMm(actual_deg);
+      e_prev         = 0.0f;
+      e_int          = 0.0f;
+      releaseMotorCoast();
+    } else {
+      if (fabsf(teleopVelDegS) > 0.001f) {
+        setpoint_deg += teleopVelDegS * dt;
+        setpoint_deg = constrain(setpoint_deg,
+                                 actual_deg - TELEOP_MAX_LEAD_DEG,
+                                 actual_deg + TELEOP_MAX_LEAD_DEG);
+      }
+      activeTargetMM = angleDegToMm(setpoint_deg);
+
+      float e     = setpoint_deg - actual_deg;
+      e_int       = constrain(e_int + (e * dt), -INTEGRAL_LIMIT, INTEGRAL_LIMIT);
+      float e_der = (e - e_prev) / dt;
+      e_prev      = e;
+
+      float u    = (Kp * e) + (Ki * e_int) + (Kd * e_der);
+      pwmApplied = constrain(static_cast<int>(u), -255, 255);
+      setMotorPWM(pwmApplied);
+    }
+
+    if (lastTeleopStreamMs == 0 || (now - lastTeleopStreamMs) >= teleopStreamIntervalMs) {
+      lastTeleopStreamMs = now;
+      HallReading r = readHallOnce();
+      Serial.printf("TEL,%lu,%ld,%.2f,%.2f,%.3f,%.2f,%.3f,%d,%.4f,%.4f,%.4f,%.4f,%.2f,%d,%d\n",
+                    now,
+                    encCounts,
+                    setpoint_deg,
+                    actual_deg,
+                    angleDegToMm(actual_deg),
+                    teleopVelDegS,
+                    currentAmps,
+                    pwmApplied,
+                    r.bx_mT,
+                    r.by_mT,
+                    r.bz_mT,
+                    r.bmag_mT,
+                    r.temp_C,
+                    r.saturated ? 1 : 0,
+                    teleopCoast ? 1 : 0);
+    }
+    return;
+  }
+
   float e          = setpoint_deg - actual_deg;
 
   e_int       = constrain(e_int + (e * dt), -INTEGRAL_LIMIT, INTEGRAL_LIMIT);
@@ -570,12 +803,28 @@ void loop() {
   }
 
   if (state == CalibState::SETTLING) {
+    if (sampleWhileMoving && (lastMoveSampleTime == 0 || (now - lastMoveSampleTime) >= moveSampleIntervalMs)) {
+      lastMoveSampleTime = now;
+      HallReading r = readHallOnce();
+      if (r.saturated) stepAnySaturated = true;
+      emitRawSampleCsv(motionSamples, actual_deg, currentAmps, r);
+      motionSamples++;
+    }
+
     bool settledNow = wasInTolerance && ((now - inToleranceSince) >= SETTLE_HOLD_MS);
     bool timedOut   = (now - stepStartTime) >= SETTLE_TIMEOUT_MS;
 
     if (settledNow || timedOut) {
       settledFlag = settledNow;
-      if (isSweepActive && isPausedSweep) {
+      if (sampleWhileMoving) {
+        sampleWhileMoving = false;
+        if (stepAnySaturated) {
+          Serial.println("# WARNING: Hall sensor saturated! Switch to 1x gain ('range,25') or increase magnet gap.");
+        }
+        state = CalibState::HOLDING;
+        Serial.printf("# MOVE_SAMPLE_DONE: %d samples, holding at %.2f mm\n",
+                      motionSamples, angleDegToMm(actual_deg));
+      } else if (isSweepActive && isPausedSweep) {
         state = CalibState::WAIT_CALIPER;
         Serial.printf("# PAUSED [step %d/%d, %s]: target=%.2f mm, encoder=%.2f mm (%.2f deg).\n",
                       currentWpIdx + 1, numWaypoints, waypoints[currentWpIdx].dirLabel,
