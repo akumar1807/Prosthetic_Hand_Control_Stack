@@ -1,0 +1,1 @@
+cycle,step_idx,dir,target_mm,encoder_mm,caliper_mm,target_deg,actual_deg,current_A,Bx_mT,By_mT,Bz_mT,Bmag_mT,sample_idx,temp_C,settled,saturated

@@ -42,8 +42,8 @@ constexpr bool HALL_DEFAULT_HIGH_RANGE  = true;   // true = GAIN_SEL=0 (+-25/40 
 // ==========================================
 // 4. PULLEY KINEMATICS & CALIBRATION DEFAULTS
 // ==========================================
-constexpr float DEFAULT_PULLEY_DIAM_MM  = 9.2f;   // Effective pulley pitch diameter (mm)
-constexpr float DEFAULT_PULL_DIR_SIGN   = -1.0f;  // -1.0f matches negative target deg in Unloaded_PID_Tracking
+constexpr float DEFAULT_PULLEY_DIAM_MM  = 9.0f;   // Effective pulley pitch diameter (mm)
+constexpr float DEFAULT_PULL_DIR_SIGN   = 1.0f;  // 1.0f matches positive target deg in Unloaded_PID_Tracking
 
 constexpr float DEFAULT_MAX_TRAVEL_MM   = 20.0f;  // Sweep upper bound (mm)
 constexpr float DEFAULT_STEP_MM         = 5.0f;   // Default step increment (0, 5, 10, 15, 20 mm)
@@ -54,12 +54,12 @@ constexpr float HARD_MAX_TRAVEL_MM      = 50.0f;  // Software safety clamp on tr
 // ==========================================
 constexpr unsigned long PID_INTERVAL_MS = 10;     // 100 Hz control loop (enabled by 4x encoder resolution)
 constexpr float DEFAULT_KP              = 3.0f;
-constexpr float DEFAULT_KI              = 0.03f;
-constexpr float DEFAULT_KD              = 0.05f;
+constexpr float DEFAULT_KI              = 0.08f;
+constexpr float DEFAULT_KD              = 0.11f;
 constexpr float INTEGRAL_LIMIT          = 1500.0f; // Allows Ki*e_int up to +-45 PWM under spring load
 constexpr int RETURN_HOME_PWM_LIMIT     = 120;     // Gentle PWM clamp when returning to 0 mm
 
-constexpr float SETTLE_TOLERANCE_DEG         = 2.0f;  // +-2.0 deg (~0.16 mm on 9.2 mm pulley)
+constexpr float SETTLE_TOLERANCE_DEG         = 0.5f;  // +-0.5 deg (~0.04 mm on 9.2 mm pulley)
 constexpr unsigned long SETTLE_HOLD_MS       = 500;   // Must stay within tolerance for 500 ms
 constexpr unsigned long SETTLE_TIMEOUT_MS    = 4000;  // Max wait per step before sampling steady state
 constexpr unsigned long DEFAULT_SAMPLE_MS    = 1000;  // Default raw MLX90393 recording duration per point (1.0 s)

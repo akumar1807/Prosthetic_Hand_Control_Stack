@@ -82,17 +82,74 @@ CSV_COLUMNS = [
 ]
 
 
-def estimate_travel_mm(bmag_mT: float) -> float:
+@dataclass(frozen=True)
+class HallCalibration:
     """
-    Calibrated cubic polynomial mapping 7Semi |B| (mT) -> estimated travel (mm).
-    Matches C++ estimateTravelMM(float Bmag_mT).
+    7Semi MLX90393 By (mT) -> linear displacement (mm) calibration.
+    Refitted to teleop_20261208_155648.csv (0..24 mm taut range, X axis = encoder_mm):
+
+        By(x) = -A / [1 + ((x - x1) / w)^2] ^ m
+
+    A, w and m describe the magnet/sensor geometry and are shared by both directions. x1 is a small
+    direction-dependent shift (~0.59 mm between FWD and REV) caused by mechanical backlash / lag
+    between the encoder (motor angle) and the carriage the magnet rides on.
     """
-    b = bmag_mT
+    A_mT: float = 9.500598
+    w_mm: float = 12.844512
+    m: float = 2.426287
+    x1_fwd_mm: float = -1.203166     # branch followed while encoder_mm is increasing
+    x1_rev_mm: float = -1.796461     # branch followed while encoder_mm is decreasing
+    min_abs_by_mT: float = 0.05      # clamp: avoids blow-up as |By| -> 0 (far end of travel)
+    max_travel_mm: float = 30.0      # clamp: safe upper bound
+    jump_mm: float = 5.0             # encoder step larger than this is treated as a re-zero ('z' key)
+
+
+HALL_CAL = HallCalibration()
+
+
+class HallTravelModel:
+    """
+    Converts By (mT) to estimated displacement (mm) using the calibrated inverse model
+
+        x = x1_eff + w * sqrt( (A / |By|)^(1/m) - 1 )
+
+    x1_eff follows a backlash ("play") operator driven by the encoder: it slides toward x1_fwd while
+    the encoder moves forward and toward x1_rev while it moves backward, and is clamped between the two.
+    This reproduces the measured FWD/REV hysteresis loop, including the flat region right after a
+    reversal where the field does not change until the backlash is taken up (~0.8 mm of travel).
+    The encoder is used only to pick this branch; the displacement value itself comes from By.
+    """
+
+    def __init__(self, cal: HallCalibration = HALL_CAL):
+        self.cal = cal
+        self.x1_eff = 0.5 * (cal.x1_fwd_mm + cal.x1_rev_mm)  # unknown branch until the first motion
+        self._last_enc_mm: Optional[float] = None
+
+    def update_encoder(self, enc_mm: float) -> None:
+        """Advance the backlash state with the latest encoder reading (call once per sample)."""
+        if self._last_enc_mm is not None:
+            delta = enc_mm - self._last_enc_mm
+            if abs(delta) <= self.cal.jump_mm:  # ignore the jump caused by re-zeroing the encoder
+                self.x1_eff = min(self.cal.x1_fwd_mm, max(self.cal.x1_rev_mm, self.x1_eff + delta))
+        self._last_enc_mm = enc_mm
+
+    def estimate(self, by_mT: float) -> float:
+        """Estimated displacement (mm) for a By reading, using the current backlash state."""
+        c = self.cal
+        b = max(abs(by_mT), c.min_abs_by_mT)
+        ratio = (c.A_mT / b) ** (1.0 / c.m) - 1.0
+        x = self.x1_eff + c.w_mm * math.sqrt(max(ratio, 0.0))
+        return min(x, c.max_travel_mm)
+
+
+def estimate_travel_mm_legacy(by_mT: float) -> float:
+    """Previous cubic polynomial (FWD only, By -> mm). Kept only for A/B comparison; no longer used."""
+    b = by_mT
     return (
-        (3.372583e-02 * b * b * b)
-        + (-3.924371e-01 * b * b)
-        + (-1.121662e+00 * b)
-        + 1.984424e+01
+        (1.017857e-01 * b * b * b)
+        + (1.425838e+00 * b * b)
+        + (7.858871e+00 * b)
+        + 2.316307e+01
     )
 
 # Windows virtual-key codes for smooth zero-stutter hold/release tracking
@@ -188,14 +245,25 @@ class TeleopSample:
 class TelemetryStore:
     """Thread-safe ring buffer + latest-sample store for real-time HUD and plotting."""
 
-    def __init__(self, alpha: float = 0.2, max_points: int = 12000):
+    def __init__(self, alpha: float = 0.2, max_points: int = 12000, alpha_max: float = 0.85, adapt_span_mT: float = 0.05):
         self.alpha = alpha
+        self.alpha_max = max(alpha, alpha_max)
+        self.adapt_span_mT = max(adapt_span_mT, 1e-4)
         self.lock = threading.Lock()
         self.samples: deque[TeleopSample] = deque(maxlen=max_points)
         self.latest: Optional[TeleopSample] = None
         self.total_count = 0
         self._ema = [None, None, None]
         self._ema_bmag: Optional[float] = None
+        self.hall_model = HallTravelModel()
+
+    def _adaptive_ema(self, prev: Optional[float], raw_val: float) -> float:
+        """Velocity-adaptive EMA: smooth when stationary (alpha), fast on moves/reversals (alpha_max)."""
+        if prev is None:
+            return raw_val
+        frac = min(abs(raw_val - prev) / self.adapt_span_mT, 1.0)
+        a = self.alpha + (self.alpha_max - self.alpha) * frac
+        return a * raw_val + (1.0 - a) * prev
 
     def add(self, t_host: float, row: dict) -> TeleopSample:
         bx = float(row["Bx_mT"])
@@ -207,19 +275,12 @@ class TelemetryStore:
 
         with self.lock:
             for i in range(3):
-                self._ema[i] = (
-                    raw_b[i]
-                    if self._ema[i] is None
-                    else self.alpha * raw_b[i] + (1.0 - self.alpha) * self._ema[i]
-                )
-            self._ema_bmag = (
-                bmag
-                if self._ema_bmag is None
-                else self.alpha * bmag + (1.0 - self.alpha) * self._ema_bmag
-            )
+                self._ema[i] = self._adaptive_ema(self._ema[i], raw_b[i])
+            self._ema_bmag = self._adaptive_ema(self._ema_bmag, bmag)
 
-            hall_mm = estimate_travel_mm(bmag)
-            hall_ema_mm = estimate_travel_mm(float(self._ema_bmag))
+            self.hall_model.update_encoder(enc_mm)
+            hall_mm = self.hall_model.estimate(by)
+            hall_ema_mm = self.hall_model.estimate(float(self._ema[1]))
             err_mm = hall_mm - enc_mm
 
             sample = TeleopSample(
@@ -542,11 +603,11 @@ def create_live_figure(teleop: KeyboardTeleopState, store: TelemetryStore, alpha
     except Exception:
         pass
 
-    # Panel 1: Travel Comparison — Encoder (mm) vs estimateTravelMM(Bmag_mT) (mm)
+    # Panel 1: Travel Comparison — Encoder (mm) vs calibrated By -> mm model (mm)
     line_enc_mm, = ax_mm.plot([], [], color="black", lw=2.0, label="Encoder Travel (mm)")
-    line_hall_mm_raw, = ax_mm.plot([], [], color="tab:cyan", lw=0.8, alpha=0.35, label="7Semi Est. raw (mm)")
+    line_hall_mm_raw, = ax_mm.plot([], [], color="tab:cyan", lw=0.8, alpha=0.35, label="7Semi By Est. raw (mm)")
     line_hall_mm_ema, = ax_mm.plot(
-        [], [], color="tab:blue", lw=1.9, ls="--", label=f"7Semi Est. EMA (mm, α={alpha:g})"
+        [], [], color="tab:blue", lw=1.9, ls="--", label=f"7Semi By Est. EMA (mm, α={alpha:g})"
     )
     ax_mm.set_ylabel("Travel (mm)")
     ax_mm.grid(True, alpha=0.3)
@@ -681,7 +742,8 @@ def update_live_figure(artists: dict, snap: Optional[dict], latest: Optional[Tel
             f"[{mode_str} | ±{speed_deg_s:.0f}°/s]  "
             f"Enc: {latest.encoder_mm:+6.2f} mm  vs  7Semi: {latest.hall_travel_mm:+6.2f} mm "
             f"(Err: {latest.travel_err_mm:+5.2f} mm, RMSE: {win_rmse:.2f} mm)  |  "
-            f"Ang: {latest.actual_deg:+7.2f}°  |  I: {latest.current_A:+6.3f} A  |  |B|: {latest.bmag_mT:6.3f} mT{sat_tag}"
+            f"Ang: {latest.actual_deg:+7.2f}°  |  I: {latest.current_A:+6.3f} A  |  "
+            f"By: {latest.by_mT:+6.3f} mT  (|B|: {latest.bmag_mT:6.3f} mT){sat_tag}"
         )
 
 
@@ -710,7 +772,7 @@ def print_travel_comparison_summary(store: TelemetryStore) -> None:
     err_ema = hall_ema - enc
 
     print("\n" + "=" * 78)
-    print("TRAVEL ESTIMATE COMPARISON SUMMARY (7Semi estimateTravelMM vs Encoder)")
+    print("TRAVEL ESTIMATE COMPARISON SUMMARY (7Semi By -> mm calibrated model vs Encoder)")
     print("=" * 78)
     print(f"Samples Recorded       : {enc.size}")
     print(f"Encoder Travel Span    : {enc.min():+7.3f} mm  to  {enc.max():+7.3f} mm")
