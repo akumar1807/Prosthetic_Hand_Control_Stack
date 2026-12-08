@@ -1,0 +1,40 @@
+network:
+  esp32_ip: 192.168.0.107
+  udp_port: 4210
+  local_bind_port: 4211
+  protocol: binary
+  tx_enabled_on_start: true
+camera:
+  device_index: 0
+  width: 1280
+  height: 720
+  mirror: true
+mediapipe:
+  model_complexity: 1
+  min_detection_confidence: 0.65
+  min_tracking_confidence: 0.65
+mapping:
+  feature_mode: pinch_3d
+  palm_baseline: wrist_to_middle_mcp
+  theta_open_deg: 0.0
+  theta_max_deg: 250.0
+  calibration:
+    calibration_duration_s: 2.0
+    pinch_3d:
+      open_val: 0.8575
+      closed_val: 0.3552
+    pinch_2d:
+      open_val: 1.25
+      closed_val: 0.15
+    flexion_3d:
+      open_val: 25.0
+      closed_val: 210.0
+filter:
+  enabled: true
+  min_cutoff_hz: 1.0
+  beta: 2.5
+  d_cutoff_hz: 1.5
+  tracking_loss_reset_s: 0.5
+logging:
+  log_dir: logs
+  auto_start: false
