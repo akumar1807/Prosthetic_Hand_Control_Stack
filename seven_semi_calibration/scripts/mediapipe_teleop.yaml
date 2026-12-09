@@ -1,0 +1,80 @@
+# ==============================================================================
+# Configuration for scripts/mediapipe_teleop.py
+# Closed-loop MediaPipe teleoperation with 7Semi MLX90393 whiffletree feedback
+#
+# Run directly with defaults from this file:
+#   python scripts/mediapipe_teleop.py
+# Or pass a custom YAML file / CLI overrides:
+#   python scripts/mediapipe_teleop.py --config scripts/mediapipe_teleop.yaml --port COM3
+# ==============================================================================
+
+serial:
+  port: null                  # null = auto-detect ESP32 USB-UART port, or set e.g. "COM3"
+  baud: 115200                # ESP32 Serial baud rate
+  rate_hz: 50.0               # Telemetry ('tel,<ms>') stream rate from ESP32 in Hz
+  startup_wait_s: 1.5         # Delay after opening serial for ESP32 boot + ACS712 zero-cal
+  tx_max_hz: 30.0             # Max rate for sending 'a,<deg>' angle setpoints to ESP32
+  tx_deadband_deg: 0.25       # Minimum angle change (deg) required before sending a new 'a,<deg>'
+
+kinematics:
+  deg_per_mm: 12.7324         # Signed motor deg per mm of encoder_mm (+360 / (pi * 9.0 mm))
+  auto_refine_deg_per_mm: true # Refine deg_per_mm live from actual_deg / encoder_mm once |enc| >= 1 mm
+
+camera_mediapipe:
+  cam_index: 0                # OpenCV webcam index
+  flip_horizontal: true       # Mirror webcam view horizontally
+  max_num_hands: 1            # Number of hands tracked by MediaPipe
+  model_complexity: 1         # 0 = fastest (lite), 1 = full
+  min_detection_confidence: 0.70
+  min_tracking_confidence: 0.50
+  r_open: 0.8672               # Palm-normalized thumb-index ratio for OPEN hand (0 mm); press 'O' to set, 'S' to save
+  r_closed: 0.1699             # Palm-normalized thumb-index ratio for CLOSED pinch (max_stroke_mm); press 'C' to set, 'S' to save
+
+one_euro_filter:
+  min_cutoff: 1.0             # Pinch-command cutoff frequency (Hz) at rest (lower = smoother)
+  beta: 0.15                  # Pinch-command speed coefficient (higher = less lag during fast pinches)
+  d_cutoff: 1.0               # Derivative cutoff frequency (Hz)
+  smooth_landmarks: true      # Apply 1€ filter to all 21 hand landmarks before drawing overlay
+  landmark_min_cutoff: 1.0    # Skeleton overlay cutoff (Hz) at rest (lower = less visual jitter)
+  landmark_beta: 2.5          # Skeleton overlay speed coeff in screen-coords/s (higher = less visual lag)
+
+hall_calibration:
+  # 7Semi MLX90393 By (mT) -> linear displacement (mm) inverse dipole + B0 + backlash model
+  # Refitted to calib_20261209_144436.csv (0..40 mm step-and-hold, 0.156 mm RMSE):
+  #   By(x) = B0 - A / [1 + ((x - x1_eff) / w)^2]^m
+  A_mT: 10.816874
+  w_mm: 20.546024
+  m: 2.922196
+  x1_fwd_mm: -5.180421        # Forward branch offset (mm)
+  x1_rev_mm: -6.234668        # Reverse branch offset (mm)
+  B0_mT: -0.065395            # Ambient/background magnetic bias (~ -65.4 uT)
+  min_signal_mT: 0.03         # Clamp on (B0 - By) to prevent blow-up near asymptote
+  max_travel_mm: 42.0         # Safe upper bound for 40 mm stroke
+  jump_mm: 5.0                # Encoder step larger than this is treated as an encoder re-zero ('zt')
+
+hall_ema_filter:
+  # Velocity-adaptive EMA on By_mT
+  alpha: 0.20                 # Smoothing factor when stationary
+  alpha_max: 0.85             # Fast tracking factor during motion / sudden reversals
+  adapt_span_mT: 0.05         # |raw - ema| threshold (mT) at which alpha reaches alpha_max
+
+controller:
+  closed_loop_enabled: true   # Start with outer 7Semi closed-loop feedback active ('F' toggles live)
+  max_stroke_mm: 40.0         # Maximum commanded whiffletree travel (mm)
+  max_vel_mm_s: 80.0          # Maximum target slew rate (mm/s)
+  kp_w: 1.0                  # Outer whiffletree proportional gain (dimensionless)
+  ki_w: 0.80                  # Outer whiffletree integral gain (1/s)
+  i_limit_mm: 3.0             # Anti-windup clamp on outer integral term (mm)
+  deadband_mm: 0.1           # Outer tracking error deadband (mm)
+  min_by_closed_loop_mT: 0.05 # Freeze outer PI if net signal (B0 - By) drops below this (at 40 mm, B0 - By ~ 0.063 mT)
+  closing_intent_margin_mm: 0.30 # Minimum (x_target - x_hall) margin to consider hand closing for contact
+  contact_deflection_mm: 1.8  # Elastic lag (encoder_mm - hall_mm) threshold to detect object contact
+  contact_current_A: 0.25      # Motor current (A) threshold required alongside deflection for contact
+  contact_debounce_ticks: 3   # Consecutive frames required to latch CONTACT_GRASP
+  virtual_stiffness: 0.50     # Compliant virtual-spring gain after contact (0..1)
+  max_comp_mm: 4.0            # Max additional tendon compression allowed beyond x_contact_mm (mm)
+  release_hyst_mm: 0.6        # Hysteresis below x_contact_mm required to exit CONTACT_GRASP (mm)
+
+logging:
+  enabled: false               # Automatically log CSV + summary PNG on exit
+  outdir: "calibration_data/09_12"  # Output directory for CSV & PNG logs
