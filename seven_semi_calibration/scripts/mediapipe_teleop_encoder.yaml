@@ -1,0 +1,47 @@
+# ==============================================================================
+# Configuration for scripts/mediapipe_teleop_encoder.py
+# Encoder-only MediaPipe teleoperation (no 7Semi Hall feedback, no contact logic)
+#
+# Run directly with defaults from this file:
+#   python scripts/mediapipe_teleop_encoder.py
+# Or pass a custom YAML file / CLI overrides:
+#   python scripts/mediapipe_teleop_encoder.py --port COM3 --max-mm 40
+# ==============================================================================
+
+serial:
+  port: null                  # null = auto-detect ESP32 USB-UART port, or set e.g. "COM3"
+  baud: 115200                # ESP32 Serial baud rate
+  rate_hz: 50.0               # Telemetry ('tel,<ms>') stream rate from ESP32 in Hz
+  startup_wait_s: 1.5         # Delay after opening serial for ESP32 boot + ACS712 zero-cal
+  tx_max_hz: 30.0             # Max rate for sending 'a,<deg>' angle setpoints to ESP32
+  tx_deadband_deg: 0.25       # Minimum angle change (deg) required before sending a new 'a,<deg>'
+
+kinematics:
+  deg_per_mm: 12.7324         # Signed motor deg per mm of displacement (+360 / (pi * 9.0 mm))
+  auto_refine_deg_per_mm: true # Match ESP32's pulley diameter automatically once |encoder_mm| >= 1 mm
+
+camera_mediapipe:
+  cam_index: 0                # OpenCV webcam index
+  flip_horizontal: true       # Mirror webcam view horizontally
+  max_num_hands: 1            # Number of hands tracked by MediaPipe
+  model_complexity: 0         # 0 = lite, 1 = full (steadier fingertip landmarks)
+  min_detection_confidence: 0.70
+  min_tracking_confidence: 0.50
+  r_open: 0.9500              # Palm-normalized thumb-index ratio for OPEN hand (0 mm); press 'O' to set, 'S' to save
+  r_closed: 0.1869            # Palm-normalized thumb-index ratio for CLOSED pinch (max_stroke_mm); press 'C' to set, 'S' to save
+
+one_euro_filter:
+  min_cutoff: 2.2             # Pinch-command cutoff frequency (Hz) at rest (lower = smoother)
+  beta: 0.60                  # Pinch-command speed coefficient (higher = less lag during fast pinches)
+  d_cutoff: 1.0               # Derivative cutoff frequency (Hz)
+  smooth_landmarks: true      # Apply 1€ filter to all 21 hand landmarks before drawing overlay
+  landmark_min_cutoff: 1.0    # Skeleton overlay cutoff (Hz) at rest (lower = less visual jitter)
+  landmark_beta: 2.5          # Skeleton overlay speed coeff in screen-coords/s (higher = less visual lag)
+
+controller:
+  max_stroke_mm: 40.0         # Maximum commanded whiffletree displacement (mm)
+  max_vel_mm_s: 80.0          # Maximum target slew rate (mm/s)
+
+logging:
+  enabled: false              # Set true (or pass --log) to save CSV + summary PNG on exit
+  outdir: "calibration_data/09_12"  # Output directory for CSV & PNG logs
