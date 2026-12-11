@@ -1,6 +1,6 @@
 # Prototype 1 – Two-Finger Underactuated Hand
 
-![Prototype 1 – Two-Finger Underactuated Hand](../prototype_1_img.jpeg)
+![Prototype 1 – Two-Finger Underactuated Hand](prototype_1_img.jpeg)
 
 ## Abstract
 
