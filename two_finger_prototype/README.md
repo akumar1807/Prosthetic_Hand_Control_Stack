@@ -1,5 +1,7 @@
 # Prototype 1 – Two-Finger Underactuated Hand
 
+![Prototype 1 – Two-Finger Underactuated Hand](../prototype_1_img.jpeg)
+
 ## Abstract
 
 This project presents the development of a **two-finger underactuated robotic hand prototype**. The design uses a closed-loop current feedback control system for a DC motor to actuate a compliant mechanism, enabling smooth finger flexion and extension.
