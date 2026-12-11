@@ -64,6 +64,8 @@ This toolbox provides the embedded firmware (ESP32/Arduino), data logging utilit
 * `motor_characterization_data.csv` – Logged experimental dataset
 * `current_speed_torque_relationship.m` – MATLAB script to process data and generate characteristic plots
 * `motor_characteristics_plot.jpg` – Generated Speed–Current and Torque–Current characteristic curves
+* `torque_back_emf_estimation.m` – MATLAB script for linear regression to estimate $K_t$, $K_b$, and $I_0$
+* `new_motor_constant_fit.jpg` – Linear regression plots for Torque vs. Current ($\tau$–$I$) and Speed vs. Current ($\omega$–$I$)
 * `README.md` – Project documentation
 
 ---
@@ -109,6 +111,21 @@ From the experimental characterization plots across the 10 load steps (0 g to 45
 * **Torque–Current Relationship ($\tau$ vs. $I$):** Output load torque scales almost linearly with supply current draw, rising from **0 N·m at 0.027 A** (no-load current $I_0$) up to **0.132 N·m at 0.063 A**.
 
 ![Motor Characteristics Plot](motor_characteristics_plot.jpg)
+
+#### 5. Estimated Motor Constants ($K_t$ and $K_b$)
+Using linear regression on the empirical data via $\tau = K_t(I - I_0)$ and $K_b\ [\text{V/(rad/s)}] = K_t\ [\text{N}\cdot\text{m/A}]$ (computed in `torque_back_emf_estimation.m` at ~20% duty cycle, PWM = 50):
+
+* **Torque vs. Current ($\tau$–$I$) Linear Fit:** $\tau = 3.5864 \cdot I - 0.0938$ ($\text{MSE} = 1.80 \times 10^{-6}$)
+* **Speed vs. Current ($\omega$–$I$) Linear Fit:** $\omega = -50.36 \cdot I + 6.72$ ($\text{MSE} = 4.62 \times 10^{-4}$)
+
+| Parameter | Value |
+| :--- | :--- |
+| **No-Load Speed ($\omega_0$)** | 51.25 RPM (5.37 rad/s) |
+| **Extrapolated No-Load Current ($I_0$)** | 0.026 A |
+| **Torque Constant ($K_t$)** | 3.5864 N·m/A |
+| **Back-EMF Constant ($K_b$)** | 0.3756 V/RPM (3.5864 V/(rad/s)) |
+
+![Estimated Motor Constants and Linear Fit](new_motor_constant_fit.jpg)
 
 ---
 
