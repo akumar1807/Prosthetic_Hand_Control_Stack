@@ -40,9 +40,7 @@ where $e(t) = \theta_{\text{des}}(t) - \theta_{\text{act}}(t)$ is the angular po
   * **Sinusoidal Input:** Smooth cosine-shifted wave starting at $0^\circ$ with zero initial velocity to prevent startup jerks and maintain cable tension:
     
 
-    $$
-    \theta_{\text{des}}(t) = \frac{A}{2}\bigl(1 - \cos(2\pi f t)\bigr), \quad A = 180^\circ,\; f = 0.5\text{ Hz}
-    $$
+    $$\theta_{\text{des}}(t) = \frac{A}{2}\bigl(1 - \cos(2\pi f t)\bigr), \quad A = 180^\circ,\; f = 0.5\text{ Hz}$$
 
 * **Interactive Serial Command Interface (**$115200\text{ baud}$**):**
 
