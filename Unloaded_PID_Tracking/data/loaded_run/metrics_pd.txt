@@ -1,0 +1,15 @@
+================ PERFORMANCE METRICS ================
+
+STEP_LOADED:
+  Rise Time (s)             : 0.240
+  Settling Time (s)         : 0.500
+  Overshoot (%)             : 3.114
+  Peak (deg)                : 371.210
+  Peak Time (s)             : 0.440
+  Steady-State Error (deg)  : 0.000
+
+SINE_LOADED:
+  RMSE (deg)                : 14.914
+  Normalized RMSE (%)       : 8.286
+  MAE (deg)                 : 13.417
+  Peak Error (deg)          : 23.120
