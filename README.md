@@ -152,7 +152,7 @@ To evaluate sensitivity and identify optimal operating gains beyond the baseline
 
 ![Kp Loaded Metrics Bars](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kp_loaded_metrics_bars.png)
 
-![Kp Loaded Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kp_loaded_metrics_table.png)
+<!-- ![Kp Loaded Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kp_loaded_metrics_table.png) -->
 
 #### B. Integral Gain ($K_i$) Sweep — Unloaded
 
@@ -160,11 +160,11 @@ To evaluate sensitivity and identify optimal operating gains beyond the baseline
 
 ![Ki Unloaded Metrics Bars](Unloaded_PID_Tracking/data/Sweeping_parameters/results/ki_sweep_metrics_bars.png)
 
-![Ki Unloaded Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/ki_sweep_metrics_table.png)
+<!-- ![Ki Unloaded Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/ki_sweep_metrics_table.png) -->
 
-*Focused $K_i$ Step Tracking Comparison (`Unloaded_PID_Tracking/data/run_3_0712/`):*
+<!-- *Focused $K_i$ Step Tracking Comparison (`Unloaded_PID_Tracking/data/run_3_0712/`):*
 
-![Ki Focused Step Comparison](Unloaded_PID_Tracking/data/run_3_0712/step_tracking_comparison.png)
+![Ki Focused Step Comparison](Unloaded_PID_Tracking/data/run_3_0712/step_tracking_comparison.png) -->
 
 #### C. Integral Gain ($K_i$) Sweep — Loaded
 
@@ -172,7 +172,7 @@ To evaluate sensitivity and identify optimal operating gains beyond the baseline
 
 ![Ki Loaded Metrics Bars](Unloaded_PID_Tracking/data/Sweeping_parameters/results/ki_loaded_metrics_bars.png)
 
-![Ki Loaded Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/ki_loaded_metrics_table.png)
+<!-- ![Ki Loaded Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/ki_loaded_metrics_table.png) -->
 
 #### D. Derivative Gain ($K_d$) Sweep — Unloaded (Run 1)
 
@@ -180,7 +180,7 @@ To evaluate sensitivity and identify optimal operating gains beyond the baseline
 
 ![Kd Sweep Metrics Bars](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kd_metrics_bars.png)
 
-![Kd Sweep Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kd_metrics_table.png)
+<!-- ![Kd Sweep Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kd_metrics_table.png) -->
 
 #### E. Derivative Gain ($K_d$) Sweep — Unloaded (Run 2)
 
@@ -188,7 +188,7 @@ To evaluate sensitivity and identify optimal operating gains beyond the baseline
 
 ![Kd Sweep 2 Metrics Bars](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kd2_metrics_bars.png)
 
-![Kd Sweep 2 Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kd2_metrics_table.png)
+<!-- ![Kd Sweep 2 Metrics Table](Unloaded_PID_Tracking/data/Sweeping_parameters/results/kd2_metrics_table.png) -->
 
 ---
 
